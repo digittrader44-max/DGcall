@@ -10,5 +10,5 @@ Dialer for iPhone. Upload a CSV or Excel call list, tap CALL, and the number goe
 - Every user needs an access token to open the dialer. One token works in **one browser at a time** (30-minute rolling lock, kept alive by a heartbeat every 30 s).
 - Admin page: **/admin** — log in with `ADMIN_SECRET`, generate a token per user, copy the token / invite link, Enable / Disable, Unlock Device.
 - Render environment variables:
-  - `ADMIN_SECRET` — your admin password (required for /admin).
+  - The admin password is built in (stored only as a scrypt hash in server.js). `ADMIN_SECRET`, if set, replaces it.
   - `DATABASE_URL` — a Render PostgreSQL database (Internal Database URL). The `dialer_tokens` table is created automatically. Without it the tokens go to a local `tokens.json` that Render wipes on every deploy (local development only).

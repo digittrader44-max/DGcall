@@ -30,21 +30,32 @@ function readJson(req) {
 const validToken = (t) => typeof t === "string" && /^dg_[0-9a-f]{24}$/.test(t);
 const validDevice = (d) => typeof d === "string" && d.length >= 8 && d.length <= 100;
 
-// ---------- requireAdmin: x-admin-secret must equal ADMIN_SECRET ----------
+// ---------- the admin password ----------
+// Your admin password is stored here only as a salted scrypt hash (this repository is public — the password itself is never
+// in the code). ADMIN_SECRET on Render, if you ever set it, replaces it.
+const ADMIN_HASH = "scrypt$499d99bb7dab1ad7eb8c62da9265b2b6$96d4863daf03c344d50caedd18bec0d75bf80070cdea82bc981bf83344c904f4";
+const adminOk = new Map();   // sha256(attempt) → true/false, so a heartbeat does not re-run scrypt every 30 s
+function adminMatches(attempt) {
+  attempt = String(attempt || "");
+  if (!attempt) return false;
+  const env = process.env.ADMIN_SECRET || "";
+  if (env) { const a = Buffer.from(attempt), b = Buffer.from(env); return a.length === b.length && crypto.timingSafeEqual(a, b); }
+  const key = crypto.createHash("sha256").update(attempt).digest("hex");
+  if (adminOk.has(key)) return adminOk.get(key);
+  const [, salt, hash] = ADMIN_HASH.split("$");
+  const got = crypto.scryptSync(attempt, Buffer.from(salt, "hex"), 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  const ok = crypto.timingSafeEqual(got, Buffer.from(hash, "hex"));
+  if (adminOk.size > 200) adminOk.clear();
+  adminOk.set(key, ok);
+  return ok;
+}
+// ---------- requireAdmin: x-admin-secret must be the admin password ----------
 function requireAdmin(req, res) {
-  const secret = process.env.ADMIN_SECRET || "";
-  if (!secret) { send(res, 503, { error: "ADMIN_SECRET is not set on the server." }); return false; }
-  const got = Buffer.from(String(req.headers["x-admin-secret"] || "")), want = Buffer.from(secret);
-  if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) { send(res, 401, { error: "Wrong admin secret." }); return false; }
+  if (!adminMatches(req.headers["x-admin-secret"])) { send(res, 401, { error: "Wrong admin password." }); return false; }
   return true;
 }
 
-const isAdmin = (req) => {
-  const secret = process.env.ADMIN_SECRET || "";
-  if (!secret) return false;
-  const got = Buffer.from(String(req.headers["x-admin-secret"] || "")), want = Buffer.from(secret);
-  return got.length === want.length && crypto.timingSafeEqual(got, want);
-};
+const isAdmin = (req) => adminMatches(req.headers["x-admin-secret"]);
 // ---------- requireDialerSession: the admin (x-admin-secret) — or a Bearer token + x-device-id, enabled, locked to this device ----------
 async function requireDialerSession(req, res) {
   if (isAdmin(req)) return { label: "ADMIN", token: null, admin: true };
@@ -93,7 +104,6 @@ async function api(req, res, url) {
   // ---------- admin login on the dialer's sign-in screen (ADMIN_SECRET) — no token, no device lock ----------
   if (p === "/api/auth/admin" && m === "POST") {
     const body = await readJson(req);
-    if (!process.env.ADMIN_SECRET) return send(res, 503, { error: "ADMIN_SECRET is not set on the server (Render → dgcall → Environment)." });
     req.headers["x-admin-secret"] = String(body.secret || "");
     if (!isAdmin(req)) return send(res, 401, { error: "Wrong admin password." });
     return send(res, 200, { ok: true, user: { label: "ADMIN", admin: true } });
