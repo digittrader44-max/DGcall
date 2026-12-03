@@ -39,8 +39,15 @@ function requireAdmin(req, res) {
   return true;
 }
 
-// ---------- requireDialerSession: Bearer token + x-device-id, enabled, locked to this device (refreshes the lease) ----------
+const isAdmin = (req) => {
+  const secret = process.env.ADMIN_SECRET || "";
+  if (!secret) return false;
+  const got = Buffer.from(String(req.headers["x-admin-secret"] || "")), want = Buffer.from(secret);
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+};
+// ---------- requireDialerSession: the admin (x-admin-secret) — or a Bearer token + x-device-id, enabled, locked to this device ----------
 async function requireDialerSession(req, res) {
+  if (isAdmin(req)) return { label: "ADMIN", token: null, admin: true };
   const token = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim(), deviceId = String(req.headers["x-device-id"] || "");
   if (!validToken(token) || !validDevice(deviceId)) { send(res, 401, { error: "Enter your access token." }); return null; }
   const r = await store.get(token);
@@ -83,6 +90,15 @@ async function api(req, res, url) {
     return r ? send(res, 200, { user: publicUser(r) }) : send(res, 404, { error: "Token not found." });
   }
 
+  // ---------- admin login on the dialer's sign-in screen (ADMIN_SECRET) — no token, no device lock ----------
+  if (p === "/api/auth/admin" && m === "POST") {
+    const body = await readJson(req);
+    if (!process.env.ADMIN_SECRET) return send(res, 503, { error: "ADMIN_SECRET is not set on the server (Render → dgcall → Environment)." });
+    req.headers["x-admin-secret"] = String(body.secret || "");
+    if (!isAdmin(req)) return send(res, 401, { error: "Wrong admin password." });
+    return send(res, 200, { ok: true, user: { label: "ADMIN", admin: true } });
+  }
+
   // ---------- user login: lock the token to this browser ----------
   if (p === "/api/auth/token" && m === "POST") {
     const body = await readJson(req);
@@ -105,12 +121,12 @@ async function api(req, res, url) {
   if (p === "/api/dialer/heartbeat" && m === "GET") {
     const r = await requireDialerSession(req, res);
     if (!r) return;
-    return send(res, 200, { ok: true, user: { label: r.label, token: r.token } });
+    return send(res, 200, { ok: true, user: { label: r.label, token: r.token, admin: !!r.admin } });
   }
   if (p === "/api/dialer/logout" && m === "POST") {   // LOG OUT: frees this browser's lock so the token can be used elsewhere
     const r = await requireDialerSession(req, res);
     if (!r) return;
-    await store.unlock(r.token);
+    if (r.token) await store.unlock(r.token);
     return send(res, 200, { ok: true });
   }
   // every other /api/dialer/* route needs a live session

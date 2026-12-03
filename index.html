@@ -141,6 +141,10 @@ main{max-width:760px;margin:auto;padding:12px;padding-bottom:max(12px,env(safe-a
 .gate-box p{font-size:12px;color:var(--muted);margin:0 0 14px}
 .gate-box input{width:100%;font-size:15px;text-align:center;letter-spacing:1px;padding:13px;font-family:ui-monospace,Menlo,Consolas,monospace}
 .gate-box button{width:100%;margin-top:10px;min-height:50px;font-size:15px;letter-spacing:2px;border:0;border-radius:12px;background:linear-gradient(180deg,var(--gold-light),var(--gold-mid));color:#2a1a00}
+.gate-tabs{display:flex;border:1px solid var(--gold-dark);border-radius:10px;overflow:hidden;margin-bottom:14px}
+.gate-box .gate-tabs button{flex:1;margin:0;min-height:40px;border-radius:0;font-size:12px;background:#0c1424;color:var(--muted)}
+.gate-box .gate-tabs button.on{background:linear-gradient(180deg,var(--gold-light),var(--gold-mid));color:#2a1a00}
+#gateAgent[hidden],#gateAdmin[hidden]{display:none}
 .gate-err{min-height:18px;margin-top:10px;font-size:12px;font-weight:800;color:#ff9bad}
 body.locked main,body.locked header{display:none}
 .hdr-user{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--gold-light);font-weight:800}
@@ -152,15 +156,23 @@ body.locked main,body.locked header{display:none}
   <div class="gate-box">
     <img src="/dg-logo.webp" alt="DG">
     <h1>DG CALL</h1>
-    <p>Enter your access token</p>
-    <input id="gateToken" placeholder="dg_…" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <button id="gateBtn">ENTER</button>
+    <div class="gate-tabs"><button id="gateTabAgent" class="on">AGENT</button><button id="gateTabAdmin">ADMIN</button></div>
+    <div id="gateAgent">
+      <p>Enter your access token</p>
+      <input id="gateToken" placeholder="dg_…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button id="gateBtn">ENTER</button>
+    </div>
+    <div id="gateAdmin" hidden>
+      <p>Admin password (ADMIN_SECRET)</p>
+      <input id="gateSecret" type="password" placeholder="admin password" autocomplete="current-password">
+      <button id="gateAdminBtn">ENTER AS ADMIN</button>
+    </div>
     <div class="gate-err" id="gateErr"></div>
   </div>
 </div>
 <header>
   <div class="brand"><img class="brand-logo" src="/dg-logo.webp" alt="DG"><span class="brand-text">CALL</span></div>
-  <div class="hdr-user"><span id="hdrUser"></span><button id="logoutBtn">LOG OUT</button></div>
+  <div class="hdr-user"><span id="hdrUser"></span><button id="agentsBtn" hidden>MANAGE AGENTS</button><button id="logoutBtn">LOG OUT</button></div>
   <div class="status" id="hdrStatus">—</div>
 </header>
 <main>
@@ -546,25 +558,27 @@ render();
    The token is locked to this browser (deviceId saved here). Every 30 s a heartbeat keeps the lock alive; if the admin
    disables the token or unlocks the device, the next heartbeat sends you back to this screen. */
 (function(){
-  const DKEY="dgcall_device", TKEY="dgcall_token";
+  const DKEY="dgcall_device", TKEY="dgcall_token", AKEY="dgcall_admin";
   const uuid=()=>(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"d-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);
   let deviceId=null; try{ deviceId=localStorage.getItem(DKEY); if(!deviceId){ deviceId=uuid(); localStorage.setItem(DKEY,deviceId); } }catch(_){ deviceId=deviceId||uuid(); }
-  let token=null, hb=null;
+  let token=null, hb=null, admin=null;   // admin = the ADMIN_SECRET when you signed in as admin
   const g=(id)=>document.getElementById(id);
   function showGate(msg,prefill){
-    clearInterval(hb); hb=null; token=null;
+    clearInterval(hb); hb=null; token=null; admin=null; g("agentsBtn").hidden=true;
     document.body.classList.add("locked"); g("gate").hidden=false;
     g("gateErr").textContent=msg||""; if(prefill!=null) g("gateToken").value=prefill;
   }
   function showApp(user){
     document.body.classList.remove("locked"); g("gate").hidden=true; g("gateErr").textContent="";
     g("hdrUser").textContent=user&&user.label?user.label:"";
+    g("agentsBtn").hidden=!admin;
     clearInterval(hb); hb=setInterval(heartbeat,30000);
   }
   // every dialer API call carries the token + device id; a 401 / 403 sends you back to the token screen
   window.dgAuthFetch=async function(url,opts={}){
-    const r=await fetch(url,{...opts,headers:{...(opts.headers||{}),"Authorization":"Bearer "+(token||""),"x-device-id":deviceId}});
+    const r=await fetch(url,{...opts,headers:{...(opts.headers||{}),...(admin?{"x-admin-secret":admin}:{"Authorization":"Bearer "+(token||""),"x-device-id":deviceId})}});
     if(r.status===401||r.status===403){
+      if(admin){ try{ localStorage.removeItem(AKEY); }catch(_){} showGate("Admin password changed — sign in again.",""); tab("admin"); return r; }
       let j={}; try{ j=await r.clone().json(); }catch(_){}
       const keep=token; if(r.status===403){ try{ localStorage.removeItem(TKEY); }catch(_){} }
       showGate(j.error||"Session ended. Enter your token again.",keep||"");
@@ -572,7 +586,7 @@ render();
     return r;
   };
   async function heartbeat(){
-    if(!token) return;
+    if(!token&&!admin) return;
     try{ await window.dgAuthFetch("/api/dialer/heartbeat"); }catch(_){ /* offline for a moment — try again on the next beat */ }
   }
   async function enter(t){
@@ -586,17 +600,38 @@ render();
     }catch(_){ showGate("Can't reach the server — check your connection and try again.",t); }
     g("gateBtn").disabled=false;
   }
+  // ADMIN: sign in with ADMIN_SECRET — the dialer opens, plus MANAGE AGENTS to make tokens for your agents
+  async function enterAdmin(secret,quiet){
+    secret=String(secret||""); if(!secret){ showGate("Enter the admin password."); tab("admin"); return; }
+    g("gateAdminBtn").disabled=true; g("gateErr").textContent="";
+    try{
+      const r=await fetch("/api/auth/admin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({secret})});
+      let j={}; try{ j=await r.json(); }catch(_){}
+      if(!r.ok){ try{ localStorage.removeItem(AKEY); }catch(_){} showGate(quiet?"":(j.error||("Error "+r.status))); tab("admin"); }
+      else { token=null; admin=secret; try{ localStorage.setItem(AKEY,secret); }catch(_){} g("gateSecret").value=""; showApp(j.user); }
+    }catch(_){ showGate("Can't reach the server — check your connection and try again."); tab("admin"); }
+    g("gateAdminBtn").disabled=false;
+  }
+  function tab(w){ g("gateTabAgent").classList.toggle("on",w!=="admin"); g("gateTabAdmin").classList.toggle("on",w==="admin"); g("gateAgent").hidden=w==="admin"; g("gateAdmin").hidden=w!=="admin"; }
+  g("gateTabAgent").addEventListener("click",()=>tab("agent"));
+  g("gateTabAdmin").addEventListener("click",()=>tab("admin"));
+  g("gateAdminBtn").addEventListener("click",()=>enterAdmin(g("gateSecret").value));
+  g("gateSecret").addEventListener("keydown",(e)=>{ if(e.key==="Enter") enterAdmin(g("gateSecret").value); });
+  g("agentsBtn").addEventListener("click",()=>{ location.href="/admin"; });
   g("gateBtn").addEventListener("click",()=>enter(g("gateToken").value));
   g("gateToken").addEventListener("keydown",(e)=>{ if(e.key==="Enter") enter(g("gateToken").value); });
   g("logoutBtn").addEventListener("click",async()=>{
-    try{ await fetch("/api/dialer/logout",{method:"POST",headers:{"Authorization":"Bearer "+(token||""),"x-device-id":deviceId}}); }catch(_){}
-    try{ localStorage.removeItem(TKEY); }catch(_){} showGate("Logged out.","");
+    if(!admin){ try{ await fetch("/api/dialer/logout",{method:"POST",headers:{"Authorization":"Bearer "+(token||""),"x-device-id":deviceId}}); }catch(_){} }
+    const was=admin; try{ localStorage.removeItem(TKEY); localStorage.removeItem(AKEY); }catch(_){} showGate("Logged out.",""); if(was) tab("admin");
   });
   document.addEventListener("visibilitychange",()=>{ if(!document.hidden) heartbeat(); });
   // invite link (/?token=dg_…) or the token saved in this browser
   const qs=new URLSearchParams(location.search), inv=qs.get("token");
   if(inv){ history.replaceState(null,"",location.pathname); enter(inv); }
-  else { let saved=null; try{ saved=localStorage.getItem(TKEY); }catch(_){} if(saved) enter(saved); else showGate(""); }
+  else {
+    let savedA=null, saved=null; try{ savedA=localStorage.getItem(AKEY); saved=localStorage.getItem(TKEY); }catch(_){}
+    if(savedA) enterAdmin(savedA,true); else if(saved) enter(saved); else showGate("");
+  }
 })();
 </script>
 </body>
