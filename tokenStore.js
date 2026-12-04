@@ -39,9 +39,19 @@ async function pgStore(url) {
     last_active_at BIGINT NULL,
     registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
+  // each user's dialer data (lead lists, call results, log) — owner = "admin" or the agent's token
+  await pool.query(`CREATE TABLE IF NOT EXISTS dialer_data (
+    owner TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
   const one = async (sql, args) => (await pool.query(sql, args)).rows[0] || null;
   return {
     kind: "postgres",
+    async getData(owner) { const r = await one("SELECT data, updated_at FROM dialer_data WHERE owner = $1", [owner]); return r ? { data: r.data, updated_at: r.updated_at } : null; },
+    async setData(owner, data) {
+      await pool.query("INSERT INTO dialer_data (owner, data, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (owner) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()", [owner, data]);
+    },
     async create(label) {
       return one("INSERT INTO dialer_tokens (token, label) VALUES ($1, $2) RETURNING *", [newToken(), label]);
     },
@@ -77,9 +87,15 @@ async function jsonStore(file) {
   let chain = Promise.resolve();
   const persist = () => (chain = chain.then(async () => { const tmp = file + ".tmp"; await writeFile(tmp, JSON.stringify(rows, null, 2)); await rename(tmp, file); }).catch((e) => console.error("[tokens] save failed:", e.message)));
   const find = (t) => rows.find((r) => r.token === t) || null;
+  const dataFile = file.replace(/tokens\.json$/, "dialer-data.json");
+  let blobs = {}; try { blobs = JSON.parse(await readFile(dataFile, "utf8")) || {}; } catch { blobs = {}; }
+  let dchain = Promise.resolve();
+  const persistData = () => (dchain = dchain.then(async () => { const tmp = dataFile + ".tmp"; await writeFile(tmp, JSON.stringify(blobs)); await rename(tmp, dataFile); }).catch((e) => console.error("[data] save failed:", e.message)));
   const out = (r) => (r ? { ...r } : null);
   return {
     kind: "json",
+    async getData(owner) { return blobs[owner] ? { data: blobs[owner].data, updated_at: blobs[owner].updated_at } : null; },
+    async setData(owner, data) { blobs[owner] = { data, updated_at: new Date().toISOString() }; await persistData(); },
     async create(label) { const r = { token: newToken(), label, enabled: true, active_device_id: null, last_active_at: null, registered_at: new Date().toISOString() }; rows.push(r); await persist(); return out(r); },
     async list() { return rows.slice().sort((a, b) => String(b.registered_at).localeCompare(String(a.registered_at))).map(out); },
     async get(t) { return out(find(t)); },

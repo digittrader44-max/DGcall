@@ -1,3 +1,5 @@
 node_modules/
 tokens.json
 tokens.json.tmp
+dialer-data.json
+dialer-data.json.tmp

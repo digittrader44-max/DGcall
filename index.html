@@ -239,13 +239,14 @@ const OUT_CLS={VM:"t-vm",CB:"t-cb",IN:"t-in",NI:"t-ni"};
 const KEY="dgcall_v1";
 const esc=(s)=>String(s??"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
-/* ---------- saved data (on this phone) ---------- */
+/* ---------- saved data: on this phone AND on the server for your login (admin / agent token) ---------- */
 let S=load();
 function blank(){ return {lists:[],activeList:null,pos:{},results:{},log:[],run:null,current:null,openCat:null,rand:{area:"",prefix:"",used:{}}}; }
 function load(){ try{ const x=JSON.parse(localStorage.getItem(KEY)); return x&&x.lists?Object.assign(blank(),x):blank(); }catch(_){ return blank(); } }
 function save(){
   try{ localStorage.setItem(KEY,JSON.stringify(S)); }
   catch(_){ toast("Phone storage is full — delete an old list or download and clear results."); }
+  if(window.dgSync) window.dgSync();   // → the server, so it is still there after log out / log in / refresh / another device
 }
 function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toast.t); toast.t=setTimeout(()=>t.classList.remove("show"),2600); }
 
@@ -568,11 +569,39 @@ render();
     document.body.classList.add("locked"); g("gate").hidden=false;
     g("gateErr").textContent=msg||""; if(prefill!=null) g("gateToken").value=prefill;
   }
+  // ---------- YOUR DATA ON THE SERVER: lists + VOICEMAIL / CALLBACK / INTERESTED / NOT INTERESTED results + log ----------
+  const OKEY="dgcall_owner"; let syncT=null, ready=false, owner=null, failN=0;
+  window.dgSync=function(){ if(!ready) return; clearTimeout(syncT); syncT=setTimeout(push,600); };
+  document.addEventListener("visibilitychange",()=>{ if(document.hidden&&syncT) push(); });   // leaving the app → save now
+  async function push(){
+    clearTimeout(syncT); syncT=null; if(!ready) return;
+    try{
+      const r=await window.dgAuthFetch("/api/dialer/data",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({data:S})});
+      if(r.ok){ failN=0; return; }
+      if(r.status===401||r.status===403) return;
+      let j={}; try{ j=await r.json(); }catch(_){}
+      if(r.status===400&&/Too much/.test(j.error||"")){ toast(j.error); return; }
+      throw new Error();
+    }catch(_){ if(++failN===1) toast("Couldn't save to the server — retrying…"); syncT=setTimeout(push,5000); }
+  }
+  async function pull(who){
+    ready=false; owner=who;
+    try{
+      const r=await window.dgAuthFetch("/api/dialer/data"); if(!r.ok) return;
+      const j=await r.json(); let localOwner=null; try{ localOwner=localStorage.getItem(OKEY); }catch(_){}
+      if(j.data){ S=Object.assign(blank(),j.data); try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(_){} }
+      else if(!localOwner||localOwner===who){ ready=true; await push(); }   // first time: this phone's saved lists / results go up to the server
+      else { S=blank(); try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(_){} }   // another login's data on this phone — start clean
+      try{ localStorage.setItem(OKEY,who); }catch(_){}
+      ready=true; render();
+    }catch(_){ toast("Couldn't load your saved data — check your connection."); }
+  }
   function showApp(user){
     document.body.classList.remove("locked"); g("gate").hidden=true; g("gateErr").textContent="";
     g("hdrUser").textContent=user&&user.label?user.label:"";
     g("agentsBtn").hidden=!admin;
     clearInterval(hb); hb=setInterval(heartbeat,30000);
+    pull(admin?"admin":token);
   }
   // every dialer API call carries the token + device id; a 401 / 403 sends you back to the token screen
   window.dgAuthFetch=async function(url,opts={}){
@@ -621,6 +650,7 @@ render();
   g("gateBtn").addEventListener("click",()=>enter(g("gateToken").value));
   g("gateToken").addEventListener("keydown",(e)=>{ if(e.key==="Enter") enter(g("gateToken").value); });
   g("logoutBtn").addEventListener("click",async()=>{
+    if(syncT){ await push(); } ready=false;   // save everything before logging out
     if(!admin){ try{ await fetch("/api/dialer/logout",{method:"POST",headers:{"Authorization":"Bearer "+(token||""),"x-device-id":deviceId}}); }catch(_){} }
     const was=admin; try{ localStorage.removeItem(TKEY); localStorage.removeItem(AKEY); }catch(_){} showGate("Logged out.",""); if(was) tab("admin");
   });

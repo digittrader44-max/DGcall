@@ -19,10 +19,10 @@ const store = await openTokenStore(ROOT);
 console.log(`[tokens] storage: ${store.kind}`);
 
 const send = (res, code, obj) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
-function readJson(req) {
+function readJson(req, limit = 64 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0, data = "";
-    req.on("data", (c) => { size += c.length; if (size > 64 * 1024) { reject(new Error("too large")); req.destroy(); } else data += c; });
+    req.on("data", (c) => { size += c.length; if (size > limit) { reject(new Error("too large")); req.destroy(); } else data += c; });
     req.on("end", () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error("bad json")); } });
     req.on("error", reject);
   });
@@ -139,6 +139,22 @@ async function api(req, res, url) {
     if (r.token) await store.unlock(r.token);
     return send(res, 200, { ok: true });
   }
+  // ---------- YOUR DIALER DATA (lead lists, VOICEMAIL / CALLBACK / INTERESTED / NOT INTERESTED results, log) ----------
+  // saved on the server per user (the admin, or each agent's token) — kept through log out / log in / refresh / other devices
+  if (p === "/api/dialer/data" && m === "GET") {
+    const r = await requireDialerSession(req, res);
+    if (!r) return;
+    const d = await store.getData(r.admin ? "admin" : r.token);
+    return send(res, 200, { data: d ? JSON.parse(d.data) : null, updatedAt: d ? d.updated_at : null });
+  }
+  if (p === "/api/dialer/data" && m === "PUT") {
+    const r = await requireDialerSession(req, res);
+    if (!r) return;
+    const body = await readJson(req, 25 * 1024 * 1024);
+    if (!body || typeof body.data !== "object" || !Array.isArray(body.data.lists)) return send(res, 400, { error: "Bad data." });
+    await store.setData(r.admin ? "admin" : r.token, JSON.stringify(body.data));
+    return send(res, 200, { ok: true });
+  }
   // every other /api/dialer/* route needs a live session
   if (p.startsWith("/api/dialer/")) {
     const r = await requireDialerSession(req, res);
@@ -153,7 +169,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/health") return send(res, 200, { ok: true });
   if (url.pathname.startsWith("/api/")) {
     try { return await api(req, res, url); }
-    catch (e) { console.error("[api]", e.message); return send(res, e.message === "bad json" || e.message === "too large" ? 400 : 500, { error: e.message === "bad json" ? "Bad request." : "Server error — try again." }); }
+    catch (e) { console.error("[api]", e.message); return send(res, e.message === "bad json" || e.message === "too large" ? 400 : 500, { error: e.message === "bad json" ? "Bad request." : e.message === "too large" ? "Too much data — delete an old list." : "Server error — try again." }); }
   }
   const f = FILES[url.pathname];
   if (!f) { res.writeHead(404); return res.end("not found"); }
