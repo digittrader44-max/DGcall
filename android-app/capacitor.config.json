@@ -1,0 +1,12 @@
+{
+  "appId": "com.dg.call",
+  "appName": "DG CALL",
+  "webDir": "www",
+  "server": {
+    "url": "https://dgcall.onrender.com",
+    "allowNavigation": ["dgcall.onrender.com"]
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

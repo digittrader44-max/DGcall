@@ -3,3 +3,5 @@ tokens.json
 tokens.json.tmp
 dialer-data.json
 dialer-data.json.tmp
+android-app/node_modules/
+android-app/android/

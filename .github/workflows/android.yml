@@ -1,0 +1,52 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    paths: ["android-app/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      # the same signing key every build, so a new APK installs over the old app
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: dgcall-debug-keystore-v1
+      - name: Build the APK
+        shell: bash
+        run: |
+          set -o pipefail
+          bash android-app/build.sh 2>&1 | tee build.log
+      - name: Publish the APK (release "android-latest")
+        if: success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android-app/android/app/build/outputs/apk/debug/app-debug.apk DG-CALL.apk
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest DG-CALL.apk --title "DG CALL for Android" --notes "Install DG-CALL.apk on your Android phone. Built from ${GITHUB_SHA::7}." --latest
+      - name: Keep the build log (branch ci-log)
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p /tmp/cl && cp build.log /tmp/cl/ 2>/dev/null || echo "no build log" > /tmp/cl/build.log
+          echo "${{ job.status }} ${GITHUB_SHA}" > /tmp/cl/status.txt
+          cd /tmp/cl && git init -q && git checkout -q -b ci-log && git add . \
+            && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "build log ${GITHUB_SHA::7}" \
+            && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-log
