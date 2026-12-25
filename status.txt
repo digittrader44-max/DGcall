@@ -1,0 +1,35 @@
+success 13f493c0bdbf829de83a674d398258cdb0101d58
+ANDROID_HOME=/usr/local/lib/android/sdk ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
+{
+  "node": {
+    "outputs": {
+      "node-version": "v22.24.0"
+    },
+    "outcome": "success",
+    "conclusion": "success"
+  },
+  "java": {
+    "outputs": {
+      "distribution": "Temurin-Hotspot",
+      "path": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64",
+      "version": "21.0.13+2"
+    },
+    "outcome": "success",
+    "conclusion": "success"
+  },
+  "keystore": {
+    "outputs": {},
+    "outcome": "success",
+    "conclusion": "success"
+  },
+  "build": {
+    "outputs": {},
+    "outcome": "success",
+    "conclusion": "success"
+  },
+  "publish": {
+    "outputs": {},
+    "outcome": "success",
+    "conclusion": "success"
+  }
+}
