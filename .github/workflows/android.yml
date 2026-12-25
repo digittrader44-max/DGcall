@@ -14,25 +14,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - id: node
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: actions/setup-java@v4
+      - id: java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
-      # the same signing key every build, so a new APK installs over the old app
-      - uses: actions/cache@v4
+      # the same signing key every build, so a new APK installs over the old app (the runner already has the Android SDK)
+      - id: keystore
+        uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: dgcall-debug-keystore-v1
       - name: Build the APK
+        id: build
         shell: bash
         run: |
           set -o pipefail
           bash android-app/build.sh 2>&1 | tee build.log
       - name: Publish the APK (release "android-latest")
+        id: publish
         if: success()
         shell: bash
         env:
@@ -47,6 +51,10 @@ jobs:
         run: |
           mkdir -p /tmp/cl && cp build.log /tmp/cl/ 2>/dev/null || echo "no build log" > /tmp/cl/build.log
           echo "${{ job.status }} ${GITHUB_SHA}" > /tmp/cl/status.txt
+          echo "ANDROID_HOME=${ANDROID_HOME:-} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}" >> /tmp/cl/status.txt
+          cat >> /tmp/cl/status.txt <<'STEPS'
+          ${{ toJSON(steps) }}
+          STEPS
           cd /tmp/cl && git init -q && git checkout -q -b ci-log && git add . \
             && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "build log ${GITHUB_SHA::7}" \
             && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-log
