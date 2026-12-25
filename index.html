@@ -105,7 +105,7 @@ main{max-width:760px;margin:auto;padding:12px;padding-bottom:max(12px,env(safe-a
 .auto-box h3{margin:0 0 8px;font-size:12px;letter-spacing:1.5px;color:var(--gold-mid)}
 .auto-row{display:flex;gap:8px;flex-wrap:wrap}
 .auto-row label{display:flex;flex-direction:column;gap:4px;font-size:10px;font-weight:900;color:var(--muted);letter-spacing:1px}
-.auto-row label.sim{flex:1;min-width:160px}.auto-row select{width:100%}.auto-row input{width:80px;text-align:center;font-weight:900}
+.auto-row label.sim{flex:1;min-width:160px}.auto-row select{width:100%}#autoDelay{width:96px;font-weight:900}
 .auto-btns{display:flex;gap:8px;margin-top:10px}.auto-btns button{flex:1;min-height:48px;font-size:12px;letter-spacing:1px}
 #autoStart{background:linear-gradient(180deg,#22e39a,#0f9e6b);color:#04170e;border:0}
 #autoPause{background:linear-gradient(180deg,var(--gold-light),var(--gold-mid));color:#2a1a00;border:0}
@@ -211,7 +211,7 @@ body.locked main,body.locked header{display:none}
     <h3>AUTO CALLING</h3>
     <div class="auto-row">
       <label class="sim">SIM<select id="simSel"><option value="">PHONE DEFAULT</option></select></label>
-      <label>DELAY (SEC)<input id="autoDelay" type="number" inputmode="numeric" min="0" max="600" step="1"></label>
+      <label>DELAY<select id="autoDelay"><option value="0">0 SEC</option><option value="1">1 SEC</option><option value="2">2 SEC</option><option value="3">3 SEC</option></select></label>
     </div>
     <div class="mode-switch" id="afterSwitch"><button data-a="wait">WAIT FOR MY RESULT</button><button data-a="move">MOVE ON BY ITSELF</button></div>
     <div class="auto-btns"><button id="autoStart">START</button><button id="autoPause">PAUSE</button><button id="autoStop">STOP</button></div>
@@ -428,7 +428,8 @@ const DGN=NATIVE?{   // the DgCall plugin (android-app/native/DgCallPlugin.kt) t
   addListener:(ev,fn)=>CAP.nativeCallback("DgCall","addListener",{eventName:ev},(res)=>{ if(res) fn(res); })
 }:null;
 const AKEY_AUTO="dgcall_android";
-const AS=(()=>{ try{ return Object.assign({sim:"",mode:"wait",delay:5},JSON.parse(localStorage.getItem(AKEY_AUTO))||{}); }catch(_){ return {sim:"",mode:"wait",delay:5}; } })();
+const AS=(()=>{ try{ return Object.assign({sim:"",mode:"wait",delay:3},JSON.parse(localStorage.getItem(AKEY_AUTO))||{}); }catch(_){ return {sim:"",mode:"wait",delay:3}; } })();
+AS.delay=Math.max(0,Math.min(3,Math.round(Number(AS.delay))||0));   // delay: 0 · 1 · 2 · 3 seconds
 const saveAS=()=>{ try{ localStorage.setItem(AKEY_AUTO,JSON.stringify(AS)); }catch(_){} };
 // state: off · calling (a call placed / on the call) · wait (call over, waiting for your result) · delay · paused
 const AU={state:"off",callId:null,timer:null,until:0,resulted:false,paused:false,held:false};
@@ -532,8 +533,8 @@ function auPause(){
 }
 if(NATIVE){
   $("autoBox").hidden=false;
-  $("autoDelay").value=AS.delay;
-  $("autoDelay").addEventListener("change",()=>{ const v=Math.max(0,Math.min(600,Math.round(Number($("autoDelay").value)||0))); AS.delay=v; $("autoDelay").value=v; saveAS(); });
+  $("autoDelay").value=String(AS.delay);
+  $("autoDelay").addEventListener("change",()=>{ AS.delay=Number($("autoDelay").value)||0; saveAS(); });
   $("simSel").addEventListener("change",()=>{ AS.sim=$("simSel").value; saveAS(); });
   $("afterSwitch").addEventListener("click",(e)=>{ const a=e.target.closest("button")?.dataset.a; if(!a) return; AS.mode=a; saveAS(); auStatus(); });
   $("autoStart").addEventListener("click",auStart);
