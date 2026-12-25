@@ -110,6 +110,7 @@ main{max-width:760px;margin:auto;padding:12px;padding-bottom:max(12px,env(safe-a
 #autoStart{background:linear-gradient(180deg,#22e39a,#0f9e6b);color:#04170e;border:0}
 #autoPause{background:linear-gradient(180deg,var(--gold-light),var(--gold-mid));color:#2a1a00;border:0}
 #autoStop{background:linear-gradient(180deg,#ff6b6b,#c62828);color:#fff;border:0}
+.app-err{margin-top:8px;padding:8px;border-radius:8px;background:#3a0d0d;border:1px solid #c62828;color:#ffd5d5;font-size:10px;line-height:1.35;white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto}
 .auto-status{margin-top:8px;font-size:12px;font-weight:900;color:var(--gold-light);min-height:16px}
 .rand-row{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
 .rand-row label{display:flex;flex-direction:column;gap:4px;font-size:10px;font-weight:900;color:var(--muted);letter-spacing:1px}
@@ -216,6 +217,7 @@ body.locked main,body.locked header{display:none}
     <div class="mode-switch" id="afterSwitch"><button data-a="wait">WAIT FOR MY RESULT</button><button data-a="move">MOVE ON BY ITSELF</button></div>
     <div class="auto-btns"><button id="autoStart">START</button><button id="autoPause">PAUSE</button><button id="autoStop">STOP</button></div>
     <div class="auto-status" id="autoStatus"></div>
+    <div class="app-err" id="appErr" hidden></div>
     <div class="tip">Not picked up (no answer / busy / declined) → saved to CALLBACK by itself. Picked up → WAIT FOR MY RESULT waits for your tap; MOVE ON BY ITSELF goes on after the delay (tap a result during the delay to save one).</div>
   </div>
 </section>
@@ -424,6 +426,7 @@ const DGN=NATIVE?{   // the DgCall plugin (android-app/native/DgCallPlugin.kt) t
   checkPermissions:()=>CAP.nativePromise("DgCall","checkPermissions",{}),
   requestPermissions:(o)=>CAP.nativePromise("DgCall","requestPermissions",o),
   getSims:()=>CAP.nativePromise("DgCall","getSims",{}),
+  lastError:()=>CAP.nativePromise("DgCall","lastError",{}),
   placeCall:(o)=>CAP.nativePromise("DgCall","placeCall",o),
   addListener:(ev,fn)=>CAP.nativeCallback("DgCall","addListener",{eventName:ev},(res)=>{ if(res) fn(res); })
 }:null;
@@ -456,6 +459,7 @@ async function nativeDial(c){
     toast((e.message||"Direct call failed")+" — opening the phone's dialer."); window.location.href="tel:"+c.p;
   }
 }
+const QUICK_STOP_MS=5000;
 function auStatus(){
   const st=$("autoStatus"); if(!st) return;
   const cur=S.current, n=cur?fmtPhone(cur.p):"";
@@ -463,7 +467,8 @@ function auStatus(){
     :AU.state==="calling"?`CALLING ${n}…`
     :AU.state==="wait"?`CALL OVER — PICK THE RESULT FOR ${n}`
     :AU.state==="delay"?`NEXT CALL IN ${Math.max(0,Math.ceil((AU.until-Date.now())/1000))} s${cur&&!AU.resulted?` · result for ${n}?`:""}`
-    :AU.state==="paused"?"PAUSED — tap RESUME":"";
+    :AU.state==="paused"?"PAUSED — tap RESUME"
+    :AU.state==="away"?"WAITING — the next call goes out when DG CALL is back on screen":"";
   $("autoStart").disabled=AU.state!=="off";
   $("autoPause").disabled=AU.state==="off"; $("autoPause").textContent=AU.paused?"RESUME":"PAUSE";
   $("autoStop").disabled=AU.state==="off";
@@ -474,12 +479,12 @@ async function auNext(){   // place the next call (never two at once)
   clearTimeout(AU.timer); AU.timer=null;
   if(AU.state==="off"||AU.state==="calling") return;
   if(AU.paused){ AU.state="paused"; auStatus(); return; }
+  if(document.visibilityState!=="visible"){ AU.state="away"; auStatus(); return; }   // only while DG CALL is on screen (goes on when you come back)
   const n=peekNext();
   if(!n){ auStop(S.run?"Nothing left to call — automatic calling stopped.":"Upload or select a call list first."); return; }
-  S.current=n; AU.state="calling"; AU.resulted=false; AU.callId=null; save(); render(); auStatus();
+  S.current=n; AU.state="calling"; AU.resulted=false; AU.callId=null; AU.placedAt=Date.now(); save(); render(); auStatus();
   try{ await ensurePerms(); const r=await DGN.placeCall({number:n.p,sim:AS.sim||""}); if(AU.state==="calling") AU.callId=r.callId; }
   catch(e){
-    if(e.code==="FAILED"){ auEnded({state:"failed",reason:e.message}); return; }
     AU.state="go"; S.current=null;   // that call never went out
     auStop((e.message||"The call could not be placed")+" — automatic calling stopped.");   // no permission / SIM gone / a call in progress
   }
@@ -488,7 +493,12 @@ function auEnded(e){   // the call is over (or never started)
   if(AU.state!=="calling") return;
   AU.callId=null;
   const c=S.current;
-  if(e.state==="failed"){ if(c&&!AU.resulted){ advanceRun(c); toast(`${fmtPhone(c.p)} — the call did not go through, skipped.`); } S.current=null; save(); render(); return auDelay(); }
+  // the call stopped right away (never started, or ended within 5 s without being picked up): pause and stay in DG CALL
+  if(e.state==="failed"||(e.answered!==true&&Date.now()-(AU.placedAt||0)<QUICK_STOP_MS)){
+    AU.paused=true; AU.state="paused"; render(); auStatus();
+    toast(`${c?fmtPhone(c.p):"The call"} stopped right away — automatic calling PAUSED. Tap RESUME to try it again, a result to save it, or STOP.`);
+    return;
+  }
   if(e.answered===false&&c&&!AU.resulted){ saveResult(c,"CB"); advanceRun(c); AU.resulted=true; S.current=null; save(); render(); toast(`${fmtPhone(c.p)} not picked up — saved to CALLBACK`); return auDelay(); }
   if(AU.resulted||!c) return auDelay();
   if(AS.mode==="wait"){ AU.state="wait"; render(); auStatus(); return; }   // your result tap goes on
@@ -502,6 +512,7 @@ function auDelay(){
   tick();
 }
 function auProceed(){   // the delay is over: a picked-up call with no result (MOVE ON) is passed, then the next call
+  if(document.visibilityState!=="visible"){ AU.state="away"; auStatus(); return; }
   const c=S.current;
   if(c&&!AU.resulted){ advanceRun(c); S.current=null; save(); }
   AU.state="go"; auNext();
@@ -528,7 +539,7 @@ function auStop(msg){
 function auPause(){
   if(AU.state==="off") return;
   if(!AU.paused){ AU.paused=true; if(AU.state==="delay"){ clearTimeout(AU.timer); AU.state="paused"; } toast("Paused — the current call carries on; no new call goes out."); }
-  else{ AU.paused=false; toast("Resumed."); if(AU.state==="paused") auProceed(); }
+  else{ AU.paused=false; toast("Resumed."); if(AU.state==="paused"){ if(S.current&&!AU.resulted){ AU.state="go"; auNext(); } else auProceed(); } }
   auStatus();
 }
 if(NATIVE){
@@ -542,7 +553,12 @@ if(NATIVE){
   $("autoStop").addEventListener("click",()=>auStop("Automatic calling stopped."));
   DGN.addListener("callState",(e)=>{ if(AU.state!=="calling"||!e) return; if(AU.callId&&e.callId!==AU.callId) return; if(!AU.callId&&e.state!=="placed") AU.callId=e.callId;
     if(e.state==="ended"||e.state==="failed") auEnded(e); });
-  DGN.checkPermissions().then(p=>{ if(p.phone==="granted"){ ensurePerms.sims=true; loadSims(); } }).catch(()=>{});
+  // nothing native runs when the app opens (the SIM list loads on START / CALL); a crash or error kept by the app is shown + sent
+  DGN.lastError().then((r)=>{ const t=(r&&r.text||"").trim(); if(!t) return;
+    const b=$("appErr"); b.hidden=false; b.textContent="THE APP HIT AN ERROR LAST TIME (sent to the admin):\n"+t.slice(0,1500);
+    fetch("/api/app-error",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:t,ua:navigator.userAgent})}).catch(()=>{});
+  }).catch(()=>{});
+  document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible"&&AU.state==="away"){ if(S.current&&!AU.resulted){ AU.state="delay"; auProceed(); } else { AU.state="go"; auNext(); } } });
   setTimeout(auStatus,0);
 }
 /* ---------- random call: area code + prefix, random last 4 ---------- */

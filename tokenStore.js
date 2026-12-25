@@ -45,9 +45,19 @@ async function pgStore(url) {
     data TEXT NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
+  // errors / crashes reported by the Android app (newest 200 kept)
+  await pool.query(`CREATE TABLE IF NOT EXISTS dialer_app_errors (
+    id SERIAL PRIMARY KEY,
+    at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    info TEXT NOT NULL
+  )`);
   const one = async (sql, args) => (await pool.query(sql, args)).rows[0] || null;
   return {
     kind: "postgres",
+    async logAppError(info) {
+      await pool.query("INSERT INTO dialer_app_errors (info) VALUES ($1)", [info]);
+      await pool.query("DELETE FROM dialer_app_errors WHERE id NOT IN (SELECT id FROM dialer_app_errors ORDER BY id DESC LIMIT 200)");
+    },
     async getData(owner) { const r = await one("SELECT data, updated_at FROM dialer_data WHERE owner = $1", [owner]); return r ? { data: r.data, updated_at: r.updated_at } : null; },
     async setData(owner, data) {
       await pool.query("INSERT INTO dialer_data (owner, data, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (owner) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()", [owner, data]);

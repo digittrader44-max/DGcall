@@ -3,6 +3,7 @@ package com.dg.call
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -24,6 +25,7 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 /**
@@ -35,6 +37,8 @@ import java.util.UUID
  *  - "callState" events back to the page: placed → active (the call is up, OFFHOOK) → ended { answered, durationSec }
  *    or failed (the call never started within 15 s). answered = the call log's duration > 0 (picked up by a person or
  *    voicemail); false = never picked up (no answer / busy / declined); null = unknown (call log permission not given)
+ *  - never crashes the app: every step catches its own error and reports it (reject / "error" event); the error and any
+ *    crash of the app (MainActivity) are kept in a file and handed to the page once by lastError()
  */
 @CapacitorPlugin(
     name = "DgCall",
@@ -65,14 +69,19 @@ class DgCallPlugin : Plugin() {
     @SuppressLint("MissingPermission")
     @PluginMethod
     fun getSims(call: PluginCall) {
+        try { sims(call) } catch (t: Throwable) { note("getSims", t); call.reject("Couldn't read the SIM list: $t", "ERROR") }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sims(call: PluginCall) {
         if (!granted(Manifest.permission.READ_PHONE_STATE)) { call.reject("Phone permission not given", "NO_PERMISSION"); return }
         val arr = JSArray()
         for (h in telecom.callCapablePhoneAccounts) {
-            val a = telecom.getPhoneAccount(h)
             val o = JSObject()
             o.put("id", key(h))
-            o.put("label", a?.label?.toString() ?: "SIM")
-            o.put("number", a?.address?.schemeSpecificPart ?: "")
+            val a = try { telecom.getPhoneAccount(h) } catch (t: Throwable) { null }
+            o.put("label", try { a?.label?.toString() } catch (t: Throwable) { null } ?: "SIM ${arr.length() + 1}")
+            o.put("number", try { a?.address?.schemeSpecificPart } catch (t: Throwable) { null } ?: "")
             arr.put(o)
         }
         val res = JSObject()
@@ -83,16 +92,25 @@ class DgCallPlugin : Plugin() {
     @SuppressLint("MissingPermission")
     @PluginMethod
     fun placeCall(call: PluginCall) {
+        try { place(call) } catch (t: Throwable) {
+            note("placeCall", t); ended = true; callId = null
+            call.reject("The call could not be placed: $t", "FAILED")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun place(call: PluginCall) {
         val num = call.getString("number")?.trim().orEmpty()
         if (num.isEmpty()) { call.reject("No number", "NO_NUMBER"); return }
         if (!granted(Manifest.permission.CALL_PHONE) || !granted(Manifest.permission.READ_PHONE_STATE)) {
             call.reject("Phone permission not given", "NO_PERMISSION"); return
         }
-        if (!ended || telecom.isInCall) { call.reject("A call is already in progress", "BUSY"); return }
+        val inCall = try { telecom.isInCall } catch (t: Throwable) { false }
+        if (!ended || inCall) { call.reject("A call is already in progress", "BUSY"); return }
         val simKey = call.getString("sim")
         val handle = handleFor(simKey)
         if (!simKey.isNullOrEmpty() && handle == null) { call.reject("That SIM is not available", "NO_SIM"); return }
-        startListening()
+        try { startListening() } catch (t: Throwable) { note("startListening", t) }   // no call-state events → the 15 s check still ends it
         val id = UUID.randomUUID().toString()
         callId = id; number = num; startedAt = System.currentTimeMillis(); sawOffhook = false; ended = false
         val extras = Bundle()
@@ -124,6 +142,10 @@ class DgCallPlugin : Plugin() {
     }
 
     private fun onState(state: Int) {
+        try { onStateSafe(state) } catch (t: Throwable) { note("onState", t) }
+    }
+
+    private fun onStateSafe(state: Int) {
         val id = callId ?: return
         if (state == TelephonyManager.CALL_STATE_OFFHOOK && !sawOffhook && !ended) {
             sawOffhook = true
@@ -131,6 +153,7 @@ class DgCallPlugin : Plugin() {
             emit("active", id, null)
         } else if (state == TelephonyManager.CALL_STATE_IDLE && sawOffhook && !ended) {
             ended = true
+            backToApp()
             finish(id)
         }
     }
@@ -141,6 +164,14 @@ class DgCallPlugin : Plugin() {
         var tries = 0
         val r = object : Runnable {
             override fun run() {
+                try { runSafe() } catch (t: Throwable) {
+                    note("finish", t)
+                    val o = JSObject(); o.put("durationSec", JSONObject.NULL); o.put("answered", JSONObject.NULL)
+                    emit("ended", id, o)
+                }
+            }
+
+            fun runSafe() {
                 val d = logDuration(since)
                 if (d == null && granted(Manifest.permission.READ_CALL_LOG) && tries++ < 8) { main.postDelayed(this, 700); return }
                 val o = JSObject()
@@ -169,12 +200,40 @@ class DgCallPlugin : Plugin() {
     }
 
     private fun emit(state: String, id: String, extra: JSObject?) {
-        val o = extra ?: JSObject()
-        o.put("state", state)
-        o.put("callId", id)
-        o.put("number", number)
-        notifyListeners("callState", o, true)
+        try {
+            val o = extra ?: JSObject()
+            o.put("state", state)
+            o.put("callId", id)
+            o.put("number", number)
+            notifyListeners("callState", o, true)
+        } catch (t: Throwable) { note("emit", t) }
     }
+
+    // the call is over: bring DG CALL back in front of the phone app (Android may decline; it usually returns by itself)
+    private fun backToApp() {
+        try {
+            val i = Intent(context, MainActivity::class.java)
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            context.startActivity(i)
+        } catch (t: Throwable) { note("backToApp", t) }
+    }
+
+    // an error kept for the page (lastError), newest last
+    private fun note(where: String, t: Throwable) {
+        try { File(context.filesDir, ERR_FILE).appendText("[$where] ${android.util.Log.getStackTraceString(t)}\n") } catch (_: Throwable) {}
+    }
+
+    @PluginMethod
+    fun lastError(call: PluginCall) {
+        try {
+            val f = File(context.filesDir, ERR_FILE)
+            val text = if (f.exists()) f.readText().takeLast(8000) else ""
+            f.delete()
+            val res = JSObject(); res.put("text", text); call.resolve(res)
+        } catch (t: Throwable) { val res = JSObject(); res.put("text", ""); call.resolve(res) }
+    }
+
+    companion object { const val ERR_FILE = "dgcall-error.txt" }
 
     @SuppressLint("MissingPermission")
     private fun startListening() {

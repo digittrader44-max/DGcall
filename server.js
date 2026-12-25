@@ -101,6 +101,16 @@ async function api(req, res, url) {
     return r ? send(res, 200, { user: publicUser(r) }) : send(res, 404, { error: "Token not found." });
   }
 
+  // ---------- the Android app reports an error / crash it kept (text only, 8 KB max) ----------
+  if (p === "/api/app-error" && m === "POST") {
+    const body = await readJson(req, 16 * 1024).catch(() => ({}));
+    const text = String(body.text || "").slice(0, 8000), ua = String(body.ua || "").slice(0, 300);
+    if (!text) return send(res, 400, { error: "No text." });
+    console.log(`[APP ERROR] ${ua}\n${text}`);
+    try { if (store.logAppError) await store.logAppError(`${ua}\n${text}`); } catch (e) { console.warn("[APP ERROR] not saved:", e.message); }
+    return send(res, 200, { ok: true });
+  }
+
   // ---------- admin login on the dialer's sign-in screen (ADMIN_SECRET) — no token, no device lock ----------
   if (p === "/api/auth/admin" && m === "POST") {
     const body = await readJson(req);
